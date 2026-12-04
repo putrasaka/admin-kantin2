@@ -48,64 +48,23 @@ import {
   Download,
   Menu,
   LogOut,
-  Database
+  Database,
+  Handshake
 } from 'lucide-react';
-
-// --- Types & Interfaces ---
-export interface Product {
-  id: string;
-  name: string;
-  category: string;
-  price: number;
-  costPrice: number; // harga beli per unit
-  stock: number;
-  unit: string;
-}
-
-export interface CartItem {
-  product: Product;
-  quantity: number;
-}
-
-export interface StudentLog {
-  id: string;
-  date: string;
-  type: 'deposit' | 'purchase' | 'withdrawal';
-  amount: number;
-  description: string;
-  balanceAfter: number;
-}
-
-export interface Student {
-  id: string;
-  fullName: string;
-  classGroup?: string;
-  balance: number;
-  lastUpdated: string;
-  history: StudentLog[];
-}
-
-export interface TransactionItem {
-  productId: string;
-  productName: string;
-  price: number;
-  quantity: number;
-  subtotal: number;
-}
-
-export interface Transaction {
-  id: string;
-  date: string; // ISO string
-  displayDate: string;
-  customerName: string;
-  items: TransactionItem[];
-  totalAmount: number;
-  paymentMethod: 'cash' | 'saved_money';
-  cashReceived?: number;
-  change?: number;
-  studentBalanceBefore?: number;
-  studentBalanceAfter?: number;
-}
+import TitipanTab from './TitipanTab';
+import type {
+  Product,
+  CartItem,
+  StudentLog,
+  Student,
+  TransactionItem,
+  Transaction,
+  Consignor,
+  ConsignorPayout,
+  AppTab,
+  ConsignorInput,
+  ConsignmentProductInput
+} from './types';
 
 // --- Initial Seed Data ---
 const INITIAL_PRODUCTS: Product[] = [
@@ -251,12 +210,14 @@ export default function App() {
   }, []);
 
   // Navigation State
-  const [activeTab, setActiveTab] = useState<'dashboard' | 'inventory' | 'saved_money' | 'database'>('dashboard');
+  const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
 
   const [products, setProducts] = useState<Product[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [consignors, setConsignors] = useState<Consignor[]>([]);
+  const [consignorPayouts, setConsignorPayouts] = useState<ConsignorPayout[]>([]);
   const [dbReady, setDbReady] = useState(false);
 
   useEffect(() => {
@@ -267,12 +228,16 @@ export default function App() {
     let unsubProducts: (() => void) | undefined;
     let unsubStudents: (() => void) | undefined;
     let unsubTransactions: (() => void) | undefined;
+    let unsubConsignors: (() => void) | undefined;
+    let unsubPayouts: (() => void) | undefined;
     let cancelled = false;
 
     if (cancelled) return;
     const qProducts = query(collection(db, 'products'));
     const qStudents = query(collection(db, 'students'));
     const qTransactions = query(collection(db, 'transactions'), orderBy('date', 'desc'));
+    const qConsignors = query(collection(db, 'consignors'));
+    const qConsignorPayouts = query(collection(db, 'consignorPayouts'), orderBy('date', 'desc'));
 
     const onErr = (err: unknown) => {
       console.error('[Firestore] Listener error:', err);
@@ -286,6 +251,12 @@ export default function App() {
     unsubTransactions = onSnapshot(qTransactions, (snap) => {
       setTransactions(snap.docs.map((d) => d.data() as Transaction));
     }, onErr);
+    unsubConsignors = onSnapshot(qConsignors, (snap) => {
+      setConsignors(snap.docs.map((d) => d.data() as Consignor));
+    }, onErr);
+    unsubPayouts = onSnapshot(qConsignorPayouts, (snap) => {
+      setConsignorPayouts(snap.docs.map((d) => d.data() as ConsignorPayout));
+    }, onErr);
     setDbReady(true);
 
     return () => {
@@ -293,6 +264,8 @@ export default function App() {
       unsubProducts?.();
       unsubStudents?.();
       unsubTransactions?.();
+      unsubConsignors?.();
+      unsubPayouts?.();
     };
   }, [user]);
 
@@ -300,6 +273,8 @@ export default function App() {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [customerName, setCustomerName] = useState('');
   const [cartSearchFilter, setCartSearchFilter] = useState('');
+  const [inventorySearch, setInventorySearch] = useState('');
+  const [studentSearch, setStudentSearch] = useState('');
   const [selectedProductCategory, setSelectedProductCategory] = useState<string>('Semua');
   const [isMobileCartModalOpen, setIsMobileCartModalOpen] = useState(false);
 
@@ -383,15 +358,34 @@ export default function App() {
     return cart.reduce((sum, item) => sum + item.quantity, 0);
   }, [cart]);
 
+  // Kategorisasi produk: milik kantin vs titipan penitip
+  const ownProducts = useMemo(() => products.filter(p => p.ownerType !== 'consignment'), [products]);
+  const filteredOwnProducts = useMemo(() => {
+    const q = inventorySearch.trim().toLowerCase();
+    return q ? ownProducts.filter(p => p.name.toLowerCase().includes(q)) : ownProducts;
+  }, [ownProducts, inventorySearch]);
+  const consignmentProducts = useMemo(() => products.filter(p => p.ownerType === 'consignment'), [products]);
+  const consignorNameById = useMemo(() => new Map(consignors.map(c => [c.id, c.name])), [consignors]);
+
+  // Label penitip unik dari item titipan sebuah transaksi
+  const txConsignorLabel = (tx: Transaction): string => {
+    return Array.from(new Set(
+      tx.items
+        .filter(i => i.ownerType === 'consignment')
+        .map(i => i.consignorName || 'Penitip')
+    )).join(', ');
+  };
+
+
   // Inventory statistics
   const inventoryStats = useMemo(() => {
-    const totalItems = products.length;
-    const totalStock = products.reduce((sum, p) => sum + p.stock, 0);
-    const totalPotentialRevenue = products.reduce((sum, p) => sum + (p.stock * p.price), 0);
-    const totalPotentialProfit = products.reduce((sum, p) => sum + (p.stock * Math.max(0, p.price - p.costPrice)), 0);
-    const lowStockCount = products.filter(p => p.stock <= 5).length;
+    const totalItems = ownProducts.length;
+    const totalStock = ownProducts.reduce((sum, p) => sum + p.stock, 0);
+    const totalPotentialRevenue = ownProducts.reduce((sum, p) => sum + (p.stock * p.price), 0);
+    const totalPotentialProfit = ownProducts.reduce((sum, p) => sum + (p.stock * Math.max(0, p.price - p.costPrice)), 0);
+    const lowStockCount = ownProducts.filter(p => p.stock <= 5).length;
     return { totalItems, totalStock, totalPotentialRevenue, totalPotentialProfit, lowStockCount };
-  }, [products]);
+  }, [ownProducts]);
 
   // Students statistics
   const studentStats = useMemo(() => {
@@ -400,14 +394,52 @@ export default function App() {
     return { totalStudents, totalSavings };
   }, [students]);
 
-  // Transactions statistics
+  const filteredStudents = useMemo(() => {
+    const q = studentSearch.trim().toLowerCase();
+    return q ? students.filter(s => s.fullName.toLowerCase().includes(q)) : students;
+  }, [students, studentSearch]);
+
+  // Transactions statistics (kantin-saja untuk tab Database)
   const transactionStats = useMemo(() => {
-    const totalCount = transactions.length;
-    const totalRevenue = transactions.reduce((sum, t) => sum + t.totalAmount, 0);
-    const cashTotal = transactions.filter(t => t.paymentMethod === 'cash').reduce((sum, t) => sum + t.totalAmount, 0);
-    const savedMoneyTotal = transactions.filter(t => t.paymentMethod === 'saved_money').reduce((sum, t) => sum + t.totalAmount, 0);
-    return { totalCount, totalRevenue, cashTotal, savedMoneyTotal };
-  }, [transactions]);
+    const canteenTransactions = transactions.filter(t =>
+      t.items.some(i => i.ownerType !== 'consignment')
+    );
+    const totalCount = canteenTransactions.length;
+    const allItems = transactions.flatMap(t => t.items);
+    const ownRevenue = allItems
+      .filter(i => i.ownerType !== 'consignment')
+      .reduce((sum, i) => sum + i.subtotal, 0);
+    const canteenCommission = allItems.reduce((sum, i) => sum + (i.canteenCommission || 0), 0);
+    const canteenRevenue = ownRevenue + canteenCommission;
+    const consignmentGross = allItems
+      .filter(i => i.ownerType === 'consignment')
+      .reduce((sum, i) => sum + i.subtotal, 0);
+    const consignorPayable = allItems
+      .filter(i => i.ownerType === 'consignment')
+      .reduce((sum, i) => sum + (i.consignorShare || 0), 0);
+    const paidPayouts = consignorPayouts.reduce((sum, p) => sum + p.amount, 0);
+    const outstandingPayable = consignorPayable - paidPayouts;
+    const canteenSubtotal = (t: Transaction) =>
+      t.items.filter(i => i.ownerType !== 'consignment').reduce((sum, i) => sum + i.subtotal, 0);
+    const cashTotal = canteenTransactions
+      .filter(t => t.paymentMethod === 'cash')
+      .reduce((sum, t) => sum + canteenSubtotal(t), 0);
+    const savedMoneyTotal = canteenTransactions
+      .filter(t => t.paymentMethod === 'saved_money')
+      .reduce((sum, t) => sum + canteenSubtotal(t), 0);
+    return {
+      totalCount,
+      ownRevenue,
+      canteenCommission,
+      canteenRevenue,
+      consignmentGross,
+      consignorPayable,
+      paidPayouts,
+      outstandingPayable,
+      cashTotal,
+      savedMoneyTotal
+    };
+  }, [transactions, consignorPayouts]);
 
   // Cart Actions
   const addToCart = (product: Product) => {
@@ -486,10 +518,12 @@ export default function App() {
     if (paymentMethod === 'saved_money') {
       if (!matchedStudent) {
         showToast(`Siswa atas nama "${trimmedName}" belum terdaftar di tabungan! Silakan gunakan tunai atau daftarkan tabungan.`);
+        setIsSubmitting(false);
         return;
       }
       if (matchedStudent.balance < cartTotal) {
         showToast(`Saldo tidak mencukupi! Saldo: ${formatRupiah(matchedStudent.balance)}, Belanja: ${formatRupiah(cartTotal)}.`);
+        setIsSubmitting(false);
         return;
       }
     }
@@ -504,14 +538,42 @@ export default function App() {
       minute: '2-digit'
     });
 
+    // Validasi penitip untuk semua barang titipan di keranjang
+    const consignorById = new Map(consignors.map(c => [c.id, c]));
+    const invalidConsignment = cart.find(item =>
+      item.product.ownerType === 'consignment' &&
+      !(item.product.consignorId && consignorById.has(item.product.consignorId))
+    );
+    if (invalidConsignment) {
+      showToast(`Data penitip untuk "${invalidConsignment.product.name}" tidak ditemukan. Periksa tab Titipan.`);
+      setIsSubmitting(false);
+      return;
+    }
+
     const txId = `TRX-${Date.now().toString().slice(-6)}`;
-    const txItems: TransactionItem[] = cart.map(item => ({
-      productId: item.product.id,
-      productName: item.product.name,
-      price: item.product.price,
-      quantity: item.quantity,
-      subtotal: item.product.price * item.quantity
-    }));
+    const txItems: TransactionItem[] = cart.map(item => {
+      const isConsignment = item.product.ownerType === 'consignment';
+      const consignor = item.product.consignorId ? consignorById.get(item.product.consignorId) : undefined;
+      const pct = consignor?.commissionPercent ?? 0;
+      const commissionPerUnit = isConsignment ? Math.round(item.product.price * pct / 100) : 0;
+      return {
+        productId: item.product.id,
+        productName: item.product.name,
+        price: item.product.price,
+        quantity: item.quantity,
+        subtotal: item.product.price * item.quantity,
+        ownerType: isConsignment ? 'consignment' : 'canteen',
+        ...(isConsignment
+          ? {
+              consignorId: consignor!.id,
+              consignorName: consignor!.name,
+              commissionPercent: pct,
+              consignorShare: (item.product.price - commissionPerUnit) * item.quantity,
+              canteenCommission: commissionPerUnit * item.quantity
+            }
+          : {})
+      };
+    });
 
     let newTx: Transaction;
 
@@ -519,6 +581,7 @@ export default function App() {
       const received = typeof cashAmountReceived === 'number' ? cashAmountReceived : cartTotal;
       if (received < cartTotal) {
         showToast('Nominal uang tunai yang diterima kurang dari total pembayaran!');
+        setIsSubmitting(false);
         return;
       }
       newTx = {
@@ -629,7 +692,8 @@ export default function App() {
         price: Math.max(0, Number(productFormData.price) || 0),
         costPrice: Math.max(0, Number(productFormData.costPrice) || 0),
         stock: Math.max(0, Number(productFormData.stock) || 0),
-        unit: productFormData.unit?.trim() || 'pcs'
+        unit: productFormData.unit?.trim() || 'pcs',
+        ownerType: 'canteen'
       };
       setProducts(prev => [newProd, ...prev]);
       await fsUpdateProduct(newProd);
@@ -663,6 +727,29 @@ export default function App() {
   const confirmDeleteTransaction = async () => {
     if (!transactionToDelete) return;
     const targetId = transactionToDelete.id;
+
+    // Tolak hapus jika pembayaran ke penitip sudah melebihi sisa penjualannya
+    const consignorIds = Array.from(new Set(
+      transactionToDelete.items
+        .filter(i => i.ownerType === 'consignment' && i.consignorId)
+        .map(i => i.consignorId as string)
+    ));
+    for (const consignorId of consignorIds) {
+      const earnedAfter = transactions
+        .filter(t => t.id !== targetId)
+        .reduce((sum, t) => sum + t.items
+          .filter(i => i.ownerType === 'consignment' && i.consignorId === consignorId)
+          .reduce((s, i) => s + (i.consignorShare || 0), 0), 0);
+      const paid = consignorPayouts
+        .filter(p => p.consignorId === consignorId)
+        .reduce((sum, p) => sum + p.amount, 0);
+      if (paid > earnedAfter) {
+        const name = consignorNameById.get(consignorId) || 'penitip';
+        showToast(`Transaksi tidak bisa dihapus: pembayaran ke penitip "${name}" sudah melebihi sisa penjualannya.`);
+        return;
+      }
+    }
+
     const updated = transactions.filter(t => t.id !== targetId);
     setTransactions(updated);
     await fsDeleteTransaction(targetId);
@@ -853,6 +940,227 @@ export default function App() {
     await deleteDoc(doc(db, 'transactions', transactionId));
   }, []);
 
+  const fsUpdateConsignor = useCallback(async (consignor: Consignor) => {
+    await setDoc(doc(db, 'consignors', consignor.id), consignor);
+  }, []);
+
+  const fsDeleteConsignor = useCallback(async (consignorId: string) => {
+    await deleteDoc(doc(db, 'consignors', consignorId));
+  }, []);
+
+  const fsAddPayout = useCallback(async (payout: ConsignorPayout) => {
+    await setDoc(doc(db, 'consignorPayouts', payout.id), payout);
+  }, []);
+
+  // Kode error Firestore (mis. permission-denied) untuk pesan yang bisa ditindaklanjuti
+  const firestoreErrorCode = (error: unknown): string => {
+    const code = (error as { code?: unknown })?.code;
+    return typeof code === 'string' ? ` (${code})` : '';
+  };
+
+  // Sisa kewajiban kantin ke seorang penitip (penjualan bersih − pembayaran)
+  const getConsignorPayable = (consignorId: string): number => {
+    const earned = transactions.reduce((sum, t) => {
+      return sum + t.items
+        .filter(i => i.ownerType === 'consignment' && i.consignorId === consignorId)
+        .reduce((s, i) => s + (i.consignorShare || 0), 0);
+    }, 0);
+    const paid = consignorPayouts
+      .filter(p => p.consignorId === consignorId)
+      .reduce((sum, p) => sum + p.amount, 0);
+    return earned - paid;
+  };
+
+  const handleSaveConsignor = async (data: ConsignorInput, existingId?: string): Promise<boolean> => {
+    const name = data.name.trim();
+    if (!name) {
+      showToast('Nama penitip wajib diisi!');
+      return false;
+    }
+    const commissionPercent = Number(data.commissionPercent);
+    if (isNaN(commissionPercent) || commissionPercent < 0 || commissionPercent > 100) {
+      showToast('Komisi penitip harus antara 0 sampai 100 persen!');
+      return false;
+    }
+    const duplicate = consignors.find(
+      c => c.id !== existingId && c.name.trim().toLowerCase() === name.toLowerCase()
+    );
+    if (duplicate) {
+      showToast(`Nama penitip "${name}" sudah terdaftar!`);
+      return false;
+    }
+
+    const existing = existingId ? consignors.find(c => c.id === existingId) : undefined;
+    const consignor: Consignor = {
+      id: existing?.id || `consignor-${Date.now()}`,
+      name,
+      phone: data.phone.trim() || undefined,
+      commissionPercent,
+      note: data.note.trim() || undefined,
+      createdAt: existing?.createdAt || new Date().toISOString()
+    };
+    try {
+      await fsUpdateConsignor(consignor);
+      // Listener realtime bisa sudah memuat dokumen ini; jangan tambah dua kali
+      setConsignors(prev =>
+        prev.some(c => c.id === consignor.id)
+          ? prev.map(c => (c.id === consignor.id ? consignor : c))
+          : [consignor, ...prev]
+      );
+      showToast(`Data penitip "${name}" berhasil disimpan.`);
+      return true;
+    } catch (error) {
+      console.error('[Firestore] Gagal menyimpan penitip:', error);
+      showToast(`Gagal menyimpan penitip ke database${firestoreErrorCode(error)}.`);
+      return false;
+    }
+  };
+
+  const handleDeleteConsignor = async (consignorId: string): Promise<boolean> => {
+    const consignor = consignors.find(c => c.id === consignorId);
+    if (!consignor) return false;
+    if (products.some(p => p.consignorId === consignorId)) {
+      showToast('Tidak bisa dihapus: masih ada produk titipan milik penitip ini.');
+      return false;
+    }
+    if (getConsignorPayable(consignorId) > 0) {
+      showToast('Tidak bisa dihapus: masih ada hak penitip yang belum dibayar.');
+      return false;
+    }
+    if (consignorPayouts.some(p => p.consignorId === consignorId)) {
+      showToast('Tidak bisa dihapus: sudah ada riwayat pembayaran untuk penitip ini.');
+      return false;
+    }
+    try {
+      await fsDeleteConsignor(consignorId);
+      setConsignors(prev => prev.filter(c => c.id !== consignorId));
+      showToast(`Penitip "${consignor.name}" berhasil dihapus.`);
+      return true;
+    } catch (error) {
+      console.error('[Firestore] Gagal menghapus penitip:', error);
+      showToast(`Gagal menghapus penitip dari database${firestoreErrorCode(error)}.`);
+      return false;
+    }
+  };
+
+  const handleSaveConsignmentProduct = async (
+    data: ConsignmentProductInput,
+    existingId?: string
+  ): Promise<boolean> => {
+    if (!consignors.some(c => c.id === data.consignorId)) {
+      showToast('Penitip tidak ditemukan!');
+      return false;
+    }
+    const name = data.name.trim();
+    if (!name) {
+      showToast('Nama produk titipan wajib diisi!');
+      return false;
+    }
+    const price = Number(data.price);
+    if (isNaN(price) || price <= 0) {
+      showToast('Harga jual produk titipan harus lebih dari 0!');
+      return false;
+    }
+    const stock = Number(data.stock);
+    if (isNaN(stock) || stock < 0) {
+      showToast('Stok produk titipan tidak boleh negatif!');
+      return false;
+    }
+
+    const existing = existingId ? products.find(p => p.id === existingId) : undefined;
+    const product: Product = {
+      id: existing?.id || `prod-${Date.now()}`,
+      name,
+      category: data.category || 'Makanan',
+      price,
+      costPrice: 0,
+      stock,
+      unit: data.unit.trim() || 'pcs',
+      ownerType: 'consignment',
+      consignorId: data.consignorId
+    };
+    try {
+      await fsUpdateProduct(product);
+      setProducts(prev =>
+        prev.some(p => p.id === product.id)
+          ? prev.map(p => (p.id === product.id ? product : p))
+          : [product, ...prev]
+      );
+      showToast(`Produk titipan "${name}" berhasil disimpan.`);
+      return true;
+    } catch (error) {
+      console.error('[Firestore] Gagal menyimpan produk titipan:', error);
+      showToast(`Gagal menyimpan produk titipan ke database${firestoreErrorCode(error)}.`);
+      return false;
+    }
+  };
+
+  const handleDeleteConsignmentProduct = async (productId: string): Promise<boolean> => {
+    const product = products.find(p => p.id === productId);
+    if (!product) return false;
+    try {
+      await fsDeleteProduct(productId);
+      setProducts(prev => prev.filter(p => p.id !== productId));
+      setCart(prev => prev.filter(item => item.product.id !== productId));
+      showToast(`Produk titipan "${product.name}" berhasil dihapus.`);
+      return true;
+    } catch (error) {
+      console.error('[Firestore] Gagal menghapus produk titipan:', error);
+      showToast(`Gagal menghapus produk titipan dari database${firestoreErrorCode(error)}.`);
+      return false;
+    }
+  };
+
+  const handleRecordPayout = async (
+    consignorId: string,
+    amount: number,
+    note: string
+  ): Promise<boolean> => {
+    const consignor = consignors.find(c => c.id === consignorId);
+    if (!consignor) {
+      showToast('Penitip tidak ditemukan!');
+      return false;
+    }
+    const payable = getConsignorPayable(consignorId);
+    const value = Number(amount);
+    if (isNaN(value) || value <= 0) {
+      showToast('Jumlah pembayaran harus lebih dari 0!');
+      return false;
+    }
+    if (value > payable) {
+      showToast(`Jumlah melebihi hak penitip. Sisa kewajiban: ${formatRupiah(payable)}.`);
+      return false;
+    }
+
+    const now = new Date();
+    const payout: ConsignorPayout = {
+      id: `payout-${Date.now()}`,
+      consignorId,
+      date: now.toISOString(),
+      displayDate: now.toLocaleDateString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      }),
+      amount: value,
+      note: note.trim() || undefined
+    };
+    try {
+      await fsAddPayout(payout);
+      setConsignorPayouts(prev =>
+        prev.some(p => p.id === payout.id) ? prev : [payout, ...prev]
+      );
+      showToast(`Pembayaran ${formatRupiah(value)} ke "${consignor.name}" tercatat.`);
+      return true;
+    } catch (error) {
+      console.error('[Firestore] Gagal mencatat pembayaran penitip:', error);
+      showToast(`Gagal mencatat pembayaran ke database${firestoreErrorCode(error)}.`);
+      return false;
+    }
+  };
+
   // Filtered products for Dashboard
   const filteredProducts = useMemo(() => {
     return products.filter(p => {
@@ -873,13 +1181,16 @@ export default function App() {
 
       const matchMethod = dbMethodFilter === 'all' || t.paymentMethod === dbMethodFilter;
 
+      // Transaksi titipan murni tidak ditampilkan di tab Transaksi
+      const matchCanteen = t.items.some(i => i.ownerType !== 'consignment');
+
       let matchDate = true;
       if (dbDateFilter === 'today') {
         const todayStr = new Date().toISOString().slice(0, 10);
         matchDate = t.date.slice(0, 10) === todayStr;
       }
 
-      return matchSearch && matchMethod && matchDate;
+      return matchSearch && matchMethod && matchCanteen && matchDate;
     });
   }, [transactions, dbSearch, dbMethodFilter, dbDateFilter]);
 
@@ -1074,7 +1385,23 @@ export default function App() {
                   <span className="xl:hidden">Inventaris</span>
                   <span className="hidden xl:inline">Inventaris</span>
                 </span>
-                <span className="text-[10px] opacity-75 font-mono">({products.length})</span>
+                <span className="text-[10px] opacity-75 font-mono">({ownProducts.length})</span>
+              </button>
+
+              <button
+                onClick={() => setActiveTab('consignment')}
+                className={`flex items-center gap-1.5 px-3 xl:px-3.5 py-1.5 xl:py-2 rounded-lg text-xs xl:text-sm font-medium transition-all cursor-pointer whitespace-nowrap ${
+                  activeTab === 'consignment'
+                    ? 'bg-[#7AAACE] text-white shadow-sm font-semibold'
+                    : 'text-white/80 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Handshake className="w-4 h-4 shrink-0" />
+                <span>
+                  <span className="xl:hidden">Titipan</span>
+                  <span className="hidden xl:inline">Barang Titipan</span>
+                </span>
+                <span className="text-[10px] opacity-75 font-mono">({consignmentProducts.length})</span>
               </button>
 
               <button
@@ -1105,7 +1432,7 @@ export default function App() {
                   <span className="xl:hidden">Transaksi</span>
                   <span className="hidden xl:inline">Data Transaksi</span>
                 </span>
-                <span className="text-[10px] opacity-75 font-mono">({transactions.length})</span>
+                <span className="text-[10px] opacity-75 font-mono">({transactionStats.totalCount})</span>
               </button>
             </nav>
           </div>
@@ -1193,7 +1520,26 @@ export default function App() {
                   <Package className="w-5 h-5 text-[#9CD5FF]" />
                   <span>Inventaris</span>
                 </div>
-                <span className="text-xs opacity-75 font-mono">({products.length})</span>
+                <span className="text-xs opacity-75 font-mono">({ownProducts.length})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('consignment');
+                  setIsMobileMenuOpen(false);
+                }}
+                className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+                  activeTab === 'consignment'
+                    ? 'bg-[#7AAACE] text-white font-semibold shadow-xs'
+                    : 'text-white/85 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <div className="flex items-center gap-3">
+                  <Handshake className="w-5 h-5 text-[#9CD5FF]" />
+                  <span>Titipan</span>
+                </div>
+                <span className="text-xs opacity-75 font-mono">({consignmentProducts.length})</span>
               </button>
 
               <button
@@ -1231,7 +1577,7 @@ export default function App() {
                   <Receipt className="w-5 h-5 text-[#9CD5FF]" />
                   <span>Data Transaksi</span>
                 </div>
-                <span className="text-xs opacity-75 font-mono">({transactions.length})</span>
+                <span className="text-xs opacity-75 font-mono">({transactionStats.totalCount})</span>
               </button>
             </div>
 
@@ -1239,7 +1585,7 @@ export default function App() {
             <div className="p-4 border-t border-white/10 bg-[#284357]/80 space-y-3">
               <div className="text-xs text-white/70 space-y-1">
                 <p className="font-semibold text-white/90">Kantin Ma'had MBTI</p>
-                <p className="text-[11px] text-[#9CD5FF]/80">Version 1.4.3</p>
+                <p className="text-[11px] text-[#9CD5FF]/80">Version 1.5.0</p>
               </div>
               <button
                 type="button"
@@ -1334,6 +1680,12 @@ export default function App() {
                         <h3 className="font-semibold text-slate-800 text-base leading-snug group-hover:text-[#355872] transition-colors">
                           {product.name}
                         </h3>
+
+                        {product.ownerType === 'consignment' && (
+                          <span className="inline-block mt-1 text-[10px] font-semibold text-amber-800 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded">
+                            Titipan · {consignorNameById.get(product.consignorId || '') || 'Penitip'}
+                          </span>
+                        )}
 
                         <div className="mt-2 flex items-baseline gap-1 text-[#355872] font-roboto">
                           <span className="text-xs font-semibold">Rp</span>
@@ -1478,6 +1830,11 @@ export default function App() {
                             <h4 className="text-xs font-semibold text-slate-800 truncate">
                               {item.product.name}
                             </h4>
+                            {item.product.ownerType === 'consignment' && (
+                              <p className="text-[10px] text-amber-700 font-medium truncate">
+                                Titipan · {consignorNameById.get(item.product.consignorId || '') || 'Penitip'}
+                              </p>
+                            )}
                             <p className="text-[11px] text-slate-500 font-roboto">
                               {formatRupiah(item.product.price)} × {item.quantity}
                             </p>
@@ -1654,32 +2011,70 @@ export default function App() {
             <div className="flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
               <div>
                 <h2 className="font-bold text-base text-[#355872]">Daftar Inventaris Kantin</h2>
-                <p className="text-xs text-slate-500">
-                  Klik pada kartu produk untuk melihat detail, mengubah harga/stok, atau menghapus item.
-                </p>
               </div>
 
-              <button
-                onClick={() => {
-                  setProductFormData({
-                    name: '',
-                    category: 'Makanan',
-                    price: 5000,
-                    stock: 20,
-                    unit: 'pcs'
-                  });
-                  setIsAddProductModalOpen(true);
-                }}
-                className="py-2.5 px-4 rounded-lg bg-[#355872] hover:bg-[#284357] text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-xs cursor-pointer"
-              >
-                <Plus className="w-4 h-4" />
-                Tambah Item Baru
-              </button>
+              <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    aria-label="Cari produk"
+                    placeholder="Cari nama produk..."
+                    value={inventorySearch}
+                    onChange={e => setInventorySearch(e.target.value)}
+                    className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#7AAACE]"
+                  />
+                  {inventorySearch && (
+                    <button
+                      type="button"
+                      onClick={() => setInventorySearch('')}
+                      aria-label="Hapus pencarian"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  onClick={() => {
+                    setProductFormData({
+                      name: '',
+                      category: 'Makanan',
+                      price: 5000,
+                      stock: 20,
+                      unit: 'pcs'
+                    });
+                    setIsAddProductModalOpen(true);
+                  }}
+                  className="py-2.5 px-4 rounded-lg bg-[#355872] hover:bg-[#284357] text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-xs cursor-pointer shrink-0"
+                >
+                  <Plus className="w-4 h-4" />
+                  Tambah Item Baru
+                </button>
+              </div>
             </div>
 
             {/* Product Cards Grid with Potential Revenue */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-              {products.map(product => {
+              {filteredOwnProducts.length === 0 && (
+                <div className="col-span-full bg-white rounded-xl border border-dashed border-slate-300 p-8 text-center">
+                  <Package className="w-8 h-8 mx-auto text-slate-300" />
+                  <p className="text-sm font-medium text-slate-500 mt-2">
+                    {inventorySearch.trim() ? 'Tidak ada produk yang cocok dengan pencarian.' : 'Belum ada produk kantin.'}
+                  </p>
+                  {inventorySearch.trim() !== '' && (
+                    <button
+                      type="button"
+                      onClick={() => setInventorySearch('')}
+                      className="mt-2 text-xs font-semibold text-[#355872] hover:text-[#7AAACE] cursor-pointer transition-colors"
+                    >
+                      Hapus pencarian
+                    </button>
+                  )}
+                </div>
+              )}
+              {filteredOwnProducts.map(product => {
                 const isOutOfStock = product.stock <= 0;
                 const isLowStock = product.stock > 0 && product.stock <= 5;
 
@@ -1731,6 +2126,24 @@ export default function App() {
               })}
             </div>
           </div>
+        )}
+
+        {/* ----------------- TAB 2B: TITIPAN (BARANG KONSINYASI) ----------------- */}
+        {activeTab === 'consignment' && (
+          <TitipanTab
+            consignors={consignors}
+            products={products}
+            transactions={transactions}
+            payouts={consignorPayouts}
+            formatRupiah={formatRupiah}
+            showToast={showToast}
+            onSaveConsignor={handleSaveConsignor}
+            onDeleteConsignor={handleDeleteConsignor}
+            onSaveConsignmentProduct={handleSaveConsignmentProduct}
+            onDeleteConsignmentProduct={handleDeleteConsignmentProduct}
+            onRecordPayout={handleRecordPayout}
+            onDeleteTransaction={handleDeleteTransaction}
+          />
         )}
 
         {/* ----------------- TAB 3: SAVED MONEY (TABUNGAN SISWA) ----------------- */}
@@ -1788,20 +2201,61 @@ export default function App() {
 
             {/* Vertical Student List */}
             <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+              <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                 <div>
                   <h3 className="font-bold text-base text-[#355872]">Daftar Rekening Tabungan Siswa</h3>
                   <p className="text-xs text-slate-500">
                     Klik nama santri untuk melihat riwayat setoran & transaksi belanja secara detail.
                   </p>
                 </div>
-                <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md font-roboto">
-                  Total: {students.length} Akun
-                </span>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                  <span className="text-xs text-slate-500 bg-slate-100 px-2.5 py-1 rounded-md font-roboto shrink-0">
+                    {studentSearch.trim() !== ''
+                      ? `Total: ${filteredStudents.length} dari ${students.length} Akun`
+                      : `Total: ${students.length} Akun`}
+                  </span>
+                  <div className="relative w-full sm:w-64">
+                    <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="text"
+                      aria-label="Cari santri"
+                      placeholder="Cari nama santri..."
+                      value={studentSearch}
+                      onChange={e => setStudentSearch(e.target.value)}
+                      className="w-full pl-9 pr-8 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-[#7AAACE]"
+                    />
+                    {studentSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentSearch('')}
+                        aria-label="Hapus pencarian"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    )}
+                  </div>
+                </div>
               </div>
 
               <div className="divide-y divide-slate-100">
-                {students.map(student => {
+                {filteredStudents.length === 0 && (
+                  <div className="p-8 text-center">
+                    <p className="text-sm font-medium text-slate-500">
+                      {studentSearch.trim() ? 'Tidak ada rekening yang cocok dengan pencarian.' : 'Belum ada rekening tabungan.'}
+                    </p>
+                    {studentSearch.trim() !== '' && (
+                      <button
+                        type="button"
+                        onClick={() => setStudentSearch('')}
+                        className="mt-2 text-xs font-semibold text-[#355872] hover:text-[#7AAACE] cursor-pointer transition-colors"
+                      >
+                        Hapus pencarian
+                      </button>
+                    )}
+                  </div>
+                )}
+                {filteredStudents.map(student => {
                   const isLow = student.balance < 10000;
                   return (
                     <div
@@ -1905,27 +2359,27 @@ export default function App() {
             {/* Database Stats */}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                <p className="text-xs text-slate-500 font-medium">Total Omset Kasir</p>
+                <p className="text-xs text-slate-500 font-medium">Pendapatan Barang Kantin</p>
                 <p className="text-xl font-bold text-[#355872] font-roboto mt-1">
-                  {formatRupiah(transactionStats.totalRevenue)}
+                  {formatRupiah(transactionStats.ownRevenue)}
                 </p>
-                <p className="text-[11px] text-slate-400 font-roboto">{transactionStats.totalCount} transaksi selesai</p>
+                <p className="text-[11px] text-slate-400 font-roboto">{transactionStats.totalCount} transaksi barang kantin</p>
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                <p className="text-xs text-slate-500 font-medium">Pembayaran Tunai (Cash)</p>
+                <p className="text-xs text-slate-500 font-medium">Pembayaran Tunai</p>
                 <p className="text-xl font-bold text-emerald-700 font-roboto mt-1">
                   {formatRupiah(transactionStats.cashTotal)}
                 </p>
-                <p className="text-[11px] text-slate-400">Uang fisik di laci kasir</p>
+                <p className="text-[11px] text-slate-400">Uang fisik untuk barang kantin</p>
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-xs">
-                <p className="text-xs text-slate-500 font-medium">Saved Money (Tabungan)</p>
+                <p className="text-xs text-slate-500 font-medium">Saved Money</p>
                 <p className="text-xl font-bold text-[#7AAACE] font-roboto mt-1">
                   {formatRupiah(transactionStats.savedMoneyTotal)}
                 </p>
-                <p className="text-[11px] text-slate-400">Debit otomatis saldo santri</p>
+                <p className="text-[11px] text-slate-400">Debit saldo santri untuk barang kantin</p>
               </div>
             </div>
 
@@ -2044,6 +2498,11 @@ export default function App() {
                           <span className="text-[11px] text-slate-400 font-normal block font-roboto">
                             {tx.items.length} item barang
                           </span>
+                          {tx.items.some(i => i.ownerType === 'consignment') && (
+                            <span className="inline-block mt-1 text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded">
+                              Titipan{txConsignorLabel(tx) ? ` · ${txConsignorLabel(tx)}` : ''}
+                            </span>
+                          )}
                         </td>
                         <td className="py-3.5 px-4 font-bold text-slate-800 font-roboto whitespace-nowrap">
                           {formatRupiah(tx.totalAmount)}
@@ -2098,6 +2557,11 @@ export default function App() {
                         <span className="text-[11px] text-slate-400 font-roboto">
                           {tx.displayDate}
                         </span>
+                        {tx.items.some(i => i.ownerType === 'consignment') && (
+                          <span className="inline-block mt-1 text-[10px] font-semibold bg-amber-100 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded">
+                            Titipan{txConsignorLabel(tx) ? ` · ${txConsignorLabel(tx)}` : ''}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5" onClick={e => e.stopPropagation()}>
                         {tx.paymentMethod === 'cash' ? (
@@ -2259,6 +2723,11 @@ export default function App() {
                           <h5 className="text-xs font-semibold text-slate-800 truncate">
                             {item.product.name}
                           </h5>
+                          {item.product.ownerType === 'consignment' && (
+                            <p className="text-[10px] text-amber-700 font-medium truncate">
+                              Titipan · {consignorNameById.get(item.product.consignorId || '') || 'Penitip'}
+                            </p>
+                          )}
                           <p className="text-[11px] text-slate-500 font-roboto">
                             {formatRupiah(item.product.price)} × {item.quantity}
                           </p>
@@ -2619,11 +3088,58 @@ export default function App() {
                     <div key={idx} className="flex justify-between text-slate-700">
                       <span>
                         {item.productName} × {item.quantity}
+                        {item.ownerType === 'consignment' && item.consignorName && (
+                          <span className="block text-[10px] text-amber-700">
+                            (Titipan: {item.consignorName})
+                          </span>
+                        )}
                       </span>
                       <span className="font-roboto font-semibold">{formatRupiah(item.subtotal)}</span>
                     </div>
                   ))}
                 </div>
+
+                {(() => {
+                  const consignmentItems = successTransaction.items.filter(
+                    i => i.ownerType === 'consignment'
+                  );
+                  if (consignmentItems.length === 0) return null;
+                  const perConsignor = new Map<string, { name: string; amount: number }>();
+                  consignmentItems.forEach(i => {
+                    const key = i.consignorId || 'tanpa-penitip';
+                    const prev = perConsignor.get(key) || {
+                      name: i.consignorName || 'Penitip',
+                      amount: 0
+                    };
+                    perConsignor.set(key, { ...prev, amount: prev.amount + (i.consignorShare || 0) });
+                  });
+                  const totalCommission = consignmentItems.reduce(
+                    (sum, i) => sum + (i.canteenCommission || 0),
+                    0
+                  );
+                  const ownRevenue = successTransaction.items
+                    .filter(i => i.ownerType !== 'consignment')
+                    .reduce((sum, i) => sum + i.subtotal, 0);
+                  return (
+                    <div className="print:hidden p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] space-y-1">
+                      <p className="font-bold text-amber-900">Rincian Titipan (internal):</p>
+                      {Array.from(perConsignor.values()).map((c, idx) => (
+                        <div key={idx} className="flex justify-between text-amber-800 font-roboto">
+                          <span>Hak {c.name}</span>
+                          <span className="font-semibold">{formatRupiah(c.amount)}</span>
+                        </div>
+                      ))}
+                      <div className="flex justify-between text-[#355872] font-roboto border-t border-amber-200 pt-1">
+                        <span>Komisi Kantin</span>
+                        <span className="font-semibold">{formatRupiah(totalCommission)}</span>
+                      </div>
+                      <div className="flex justify-between text-[#355872] font-roboto">
+                        <span>Pendapatan Barang Kantin</span>
+                        <span className="font-semibold">{formatRupiah(ownRevenue)}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex justify-between items-center text-sm font-bold text-slate-900 pt-1">
                   <span>TOTAL:</span>
@@ -2937,7 +3453,7 @@ export default function App() {
                 Apakah Anda yakin ingin menghapus transaksi <strong className="font-mono text-slate-700">{transactionToDelete.id}</strong> atas nama <strong>{transactionToDelete.customerName}</strong> senilai <strong>{formatRupiah(transactionToDelete.totalAmount)}</strong>?
               </p>
               <p className="text-[11px] text-rose-600 bg-rose-50 p-2 rounded-lg border border-rose-100 mt-2 font-medium">
-                Data transaksi ini akan langsung dihapus dari memori & LocalStorage agar tidak memakan ruang simpan.
+                Data transaksi ini akan dihapus permanen dari database.
               </p>
             </div>
 
@@ -3455,11 +3971,58 @@ export default function App() {
                   <div key={idx} className="flex justify-between text-xs text-slate-700">
                     <span>
                       {i.productName} × {i.quantity}
+                      {i.ownerType === 'consignment' && i.consignorName && (
+                        <span className="block text-[10px] text-amber-700">
+                          (Titipan: {i.consignorName})
+                        </span>
+                      )}
                     </span>
                     <span className="font-roboto font-semibold">{formatRupiah(i.subtotal)}</span>
                   </div>
                 ))}
               </div>
+
+              {(() => {
+                const consignmentItems = selectedTxDetail.items.filter(
+                  i => i.ownerType === 'consignment'
+                );
+                if (consignmentItems.length === 0) return null;
+                const perConsignor = new Map<string, { name: string; amount: number }>();
+                consignmentItems.forEach(i => {
+                  const key = i.consignorId || 'tanpa-penitip';
+                  const prev = perConsignor.get(key) || {
+                    name: i.consignorName || 'Penitip',
+                    amount: 0
+                  };
+                  perConsignor.set(key, { ...prev, amount: prev.amount + (i.consignorShare || 0) });
+                });
+                const totalCommission = consignmentItems.reduce(
+                  (sum, i) => sum + (i.canteenCommission || 0),
+                  0
+                );
+                const ownRevenue = selectedTxDetail.items
+                  .filter(i => i.ownerType !== 'consignment')
+                  .reduce((sum, i) => sum + i.subtotal, 0);
+                return (
+                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] space-y-1">
+                    <p className="font-bold text-amber-900">Rincian Titipan (internal):</p>
+                    {Array.from(perConsignor.values()).map((c, idx) => (
+                      <div key={idx} className="flex justify-between text-amber-800 font-roboto">
+                        <span>Hak {c.name}</span>
+                        <span className="font-semibold">{formatRupiah(c.amount)}</span>
+                      </div>
+                    ))}
+                    <div className="flex justify-between text-[#355872] font-roboto border-t border-amber-200 pt-1">
+                      <span>Komisi Kantin</span>
+                      <span className="font-semibold">{formatRupiah(totalCommission)}</span>
+                    </div>
+                    <div className="flex justify-between text-[#355872] font-roboto">
+                      <span>Pendapatan Barang Kantin</span>
+                      <span className="font-semibold">{formatRupiah(ownRevenue)}</span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="border-t border-slate-200 pt-2 flex justify-between items-center text-sm font-bold text-[#355872]">
                 <span>Total Biaya:</span>
@@ -3565,9 +4128,11 @@ export default function App() {
                 disabled={isGeneratingReport}
                 onClick={async () => {
                   const targetKey = reportDate === '' ? wibDateKey(new Date().toISOString()) : reportDate;
-                  const filtered = transactions.filter(tx => wibDateKey(tx.date) === targetKey);
+                  const filtered = transactions.filter(
+                    tx => wibDateKey(tx.date) === targetKey && tx.items.some(i => i.ownerType !== 'consignment')
+                  );
                   if (filtered.length === 0) {
-                    showToast('Tidak ada transaksi pada tanggal tersebut.');
+                    showToast('Tidak ada transaksi barang kantin pada tanggal tersebut.');
                     return;
                   }
                   setIsGeneratingReport(true);

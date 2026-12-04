@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
-  getFirestore,
+  initializeFirestore,
   collection,
   doc,
   getDocs,
@@ -32,7 +32,8 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 
-const db = getFirestore(app);
+// Field opsional (mis. phone/note penitip) boleh undefined tanpa menggagalkan setDoc
+const db = initializeFirestore(app, { ignoreUndefinedProperties: true });
 const auth = getAuth(app);
 
 setLogLevel('error');
