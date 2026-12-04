@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kantin-mbti-v3';
+const CACHE_NAME = 'kantin-mbti-v2';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -36,13 +36,16 @@ self.addEventListener('message', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
-  // HTML selalu network-first + bypass cache, supaya tidak pernah menyajikan
-  // index.html basi yang menunjuk ke aset build lama (404 / tampilan tanpa CSS).
-  const url = new URL(event.request.url);
-  if (event.request.mode === 'navigate' || url.pathname === '/' || url.pathname === '/index.html') {
+  // Navigation requests: network-first (fallback ke cache) supaya update selalu terasa
+  if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request, { cache: 'no-store' })
-        .catch(() => caches.match('/index.html'))
+      fetch(event.request)
+        .then((response) => {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          return response;
+        })
+        .catch(() => caches.match(event.request).then((r) => r || caches.match('/index.html')))
     );
     return;
   }
@@ -60,6 +63,10 @@ self.addEventListener('fetch', (event) => {
           cache.put(event.request, responseToCache);
         });
         return response;
+      }).catch(() => {
+        if (event.request.mode === 'navigate') {
+          return caches.match('/index.html');
+        }
       });
     })
   );
