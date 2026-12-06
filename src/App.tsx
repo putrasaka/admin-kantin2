@@ -49,9 +49,11 @@ import {
   Menu,
   LogOut,
   Database,
-  Handshake
+  Handshake,
+  Camera
 } from 'lucide-react';
 import TitipanTab from './TitipanTab';
+import ScanProductModal from './ScanProductModal';
 import type {
   Product,
   CartItem,
@@ -277,6 +279,7 @@ export default function App() {
   const [studentSearch, setStudentSearch] = useState('');
   const [selectedProductCategory, setSelectedProductCategory] = useState<string>('Semua');
   const [isMobileCartModalOpen, setIsMobileCartModalOpen] = useState(false);
+  const [isScanModalOpen, setIsScanModalOpen] = useState(false);
 
   // --- Modals State ---
   // Payment Modal
@@ -1645,6 +1648,16 @@ export default function App() {
                     </button>
                   ))}
                 </div>
+
+                {/* Scan produk (khusus HP) */}
+                <button
+                  type="button"
+                  onClick={() => setIsScanModalOpen(true)}
+                  className="md:hidden w-full sm:w-auto px-4 py-2.5 rounded-lg bg-[#355872] hover:bg-[#284357] text-white text-xs font-semibold flex items-center justify-center gap-2 shadow-xs cursor-pointer shrink-0 transition-colors"
+                >
+                  <Camera className="w-4 h-4 text-[#9CD5FF]" />
+                  Scan Produk
+                </button>
               </div>
 
               {/* Product Cards Grid */}
@@ -2818,6 +2831,20 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* 0B. SCAN PRODUK (KAMERA, KHUSUS HP) */}
+      <ScanProductModal
+        open={isScanModalOpen}
+        products={products}
+        cart={cart}
+        formatRupiah={formatRupiah}
+        onClose={() => setIsScanModalOpen(false)}
+        onAdd={(product) => {
+          addToCart(product);
+          showToast(`${product.name} ditambahkan ke keranjang.`);
+        }}
+        showToast={showToast}
+      />
 
       {/* 1. PAYMENT MODAL (POP-UP PEMBAYARAN) */}
       {isPaymentModalOpen && (
