@@ -5,7 +5,9 @@ import {
   Check,
   Info,
   Loader2,
+  Minus,
   Package,
+  Plus,
   RotateCcw,
   X,
 } from 'lucide-react';
@@ -18,7 +20,7 @@ type ScanProductModalProps = {
   cart: CartItem[];
   formatRupiah: (value: number) => string;
   onClose: () => void;
-  onAdd: (product: Product) => void;
+  onAdd: (product: Product, quantity: number) => void;
   showToast: (message: string) => void;
 };
 
@@ -91,6 +93,7 @@ export default function ScanProductModal({
   const [message, setMessage] = useState('');
   const [cameraError, setCameraError] = useState('');
   const [isCooldown, setIsCooldown] = useState(false);
+  const [quantity, setQuantity] = useState(1);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -107,6 +110,7 @@ export default function ScanProductModal({
     setMessage('');
     setCameraError('');
     setIsCooldown(false);
+    setQuantity(1);
 
     const start = async () => {
       if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
@@ -165,6 +169,9 @@ export default function ScanProductModal({
   const capturedResult = status === 'result' ? result : null;
   const inCartQty = capturedResult
     ? cart.find((item) => item.product.id === capturedResult.id)?.quantity ?? 0
+    : 0;
+  const maxQuantity = capturedResult
+    ? Math.max(0, capturedResult.stock - inCartQty)
     : 0;
   const isBusy = status === 'scanning';
 
@@ -249,6 +256,7 @@ export default function ScanProductModal({
         return;
       }
       if (found.stock <= 0) showToast('Stok produk habis.');
+      setQuantity(1);
       setResult(found);
       setStatus('result');
     } catch (error) {
@@ -264,6 +272,7 @@ export default function ScanProductModal({
     setResult(null);
     setStatus('idle');
     setMessage('');
+    setQuantity(1);
     setIsCooldown(true);
     if (cooldownTimerRef.current !== null) window.clearTimeout(cooldownTimerRef.current);
     cooldownTimerRef.current = window.setTimeout(() => setIsCooldown(false), 800);
@@ -271,15 +280,17 @@ export default function ScanProductModal({
 
   const confirmAdd = () => {
     if (!capturedResult) return;
-    if (capturedResult.stock <= 0) {
-      showToast('Stok produk habis.');
+    const remainingStock = Math.max(0, capturedResult.stock - inCartQty);
+    if (remainingStock <= 0) {
+      showToast(
+        capturedResult.stock <= 0
+          ? 'Stok produk habis.'
+          : 'Jumlah di keranjang sudah mencapai batas stok.',
+      );
       return;
     }
-    if (inCartQty >= capturedResult.stock) {
-      showToast('Jumlah di keranjang sudah mencapai batas stok.');
-      return;
-    }
-    onAdd(capturedResult);
+    const quantityToAdd = Math.min(quantity, remainingStock);
+    onAdd(capturedResult, quantityToAdd);
     // Lanjut scan berikutnya; kamera hanya ditutup lewat tombol X.
     retry();
   };
@@ -391,7 +402,7 @@ export default function ScanProductModal({
       {/* Bottom sheet hasil */}
       {capturedResult && (
         <div className="absolute inset-x-0 bottom-0 z-20 bg-white rounded-t-2xl shadow-2xl border-t border-slate-200 pb-[env(safe-area-inset-bottom)] animate-in slide-in-from-bottom duration-200">
-          <div className="p-4 sm:p-5 space-y-3">
+          <div className="p-4 sm:p-5 space-y-3 max-h-[85vh] overflow-y-auto">
             <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto" />
 
             <div className="flex items-start justify-between gap-2">
@@ -449,14 +460,65 @@ export default function ScanProductModal({
               </p>
             )}
 
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 px-3 py-2.5">
+              <div>
+                <p className="text-[10px] text-slate-500">Jumlah</p>
+                <p className="text-[11px] text-slate-400">
+                  Maks. {maxQuantity} {capturedResult.unit}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((current) => Math.max(1, current - 1))}
+                  disabled={quantity <= 1}
+                  aria-label="Kurangi jumlah"
+                  className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 transition-colors"
+                >
+                  <Minus className="w-4 h-4" />
+                </button>
+                <span className="min-w-14 text-center text-sm font-bold font-roboto text-[#355872]">
+                  {quantity} {capturedResult.unit}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((current) => Math.min(maxQuantity, current + 1))}
+                  disabled={quantity >= maxQuantity}
+                  aria-label="Tambah jumlah"
+                  className="w-8 h-8 rounded-lg border border-slate-200 text-slate-600 flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 transition-colors"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-500">Subtotal</span>
+              <span className="font-bold font-roboto text-[#355872]">
+                {formatRupiah(capturedResult.price * quantity)}
+              </span>
+            </div>
+
+            {maxQuantity <= 0 && (
+              <p className="text-[11px] text-rose-600">
+                {capturedResult.stock <= 0
+                  ? 'Stok produk habis.'
+                  : 'Stok di keranjang sudah penuh.'}
+              </p>
+            )}
+
             <button
               type="button"
               onClick={confirmAdd}
-              disabled={capturedResult.stock <= 0}
+              disabled={capturedResult.stock <= 0 || maxQuantity <= 0}
               className="w-full py-3 rounded-xl bg-[#355872] hover:bg-[#284357] text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition-colors"
             >
               <Check className="w-4 h-4" />
-              Benar, Masukkan Keranjang
+              {maxQuantity <= 0
+                ? capturedResult.stock <= 0
+                  ? 'Stok Habis'
+                  : 'Stok Penuh'
+                : `Masukkan ${quantity} ke Keranjang`}
             </button>
             <button
               type="button"

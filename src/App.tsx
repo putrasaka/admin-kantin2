@@ -445,20 +445,19 @@ export default function App() {
   }, [transactions, consignorPayouts]);
 
   // Cart Actions
-  const addToCart = (product: Product) => {
-    if (product.stock <= 0) return;
+  const addToCart = (product: Product, quantity = 1) => {
+    if (product.stock <= 0 || quantity <= 0) return;
     setCart(prev => {
       const existing = prev.find(item => item.product.id === product.id);
+      const currentQuantity = existing?.quantity ?? 0;
+      const nextQuantity = Math.min(product.stock, currentQuantity + quantity);
+      if (nextQuantity <= currentQuantity) return prev; // stock limit reached
       if (existing) {
-        if (existing.quantity >= product.stock) {
-          return prev; // stock limit reached
-        }
         return prev.map(item =>
-          item.product.id === product.id ? { ...item, quantity: item.quantity + 1 } : item
+          item.product.id === product.id ? { ...item, quantity: nextQuantity } : item
         );
-      } else {
-        return [...prev, { product, quantity: 1 }];
       }
+      return [...prev, { product, quantity: nextQuantity }];
     });
   };
 
@@ -2839,9 +2838,9 @@ export default function App() {
         cart={cart}
         formatRupiah={formatRupiah}
         onClose={() => setIsScanModalOpen(false)}
-        onAdd={(product) => {
-          addToCart(product);
-          showToast(`${product.name} ditambahkan ke keranjang.`);
+        onAdd={(product, quantity) => {
+          addToCart(product, quantity);
+          showToast(`${quantity} ${product.unit} ${product.name} ditambahkan ke keranjang.`);
         }}
         showToast={showToast}
       />
